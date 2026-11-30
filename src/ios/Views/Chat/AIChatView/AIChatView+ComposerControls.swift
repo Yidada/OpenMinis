@@ -332,11 +332,17 @@ extension AIChatView {
             if vm.editingMessageIndex != nil {
                 editExitButton
             } else {
-                WeChatVoiceKeyButton(isVoiceMode: voiceInputActive) {
-                    toggleWeChatVoiceMode()
-                }
+                // [T-composer-plus-left] Attachments live on the LEFT, always
+                // visible — the previous layout swapped a "+" in and out of the
+                // trailing slot, so with any draft in the field there was no way
+                // to add a photo or a file at all.
+                weChatPlusButton
             }
 
+            // [T-composer-hold-to-talk-field] The field stays mounted while a
+            // long-press hold is running: swapping it for the bar would remove
+            // the view that owns the gesture and cut the capture short. The
+            // bar is only for the legacy voice MODE (entered from elsewhere).
             if voiceInputActive {
                 WeChatHoldToTalkBar(hold: weChatHold,
                                     onBegan: { beginWeChatHold() },
@@ -345,15 +351,14 @@ extension AIChatView {
                 weChatFieldCapsule
             }
 
-            // WeChat swaps the "+" for a green 发送 once there is text. Minis
-            // still needs the stop / queue / transcribing states, so a running
-            // turn keeps the existing button instead of the capsule.
+            // Trailing slot: stop / queue while a turn runs, otherwise 发送.
+            // The "+" no longer lives here; it moved to the leading slot.
             if vm.isProcessing || isWaitingToSendVoice {
                 sendButton
             } else if hasText {
                 WeChatSendCapsule(enabled: canSend) { performSend() }
             } else {
-                weChatPlusButton
+                sendButton
             }
         }
         .padding(.horizontal, 8)
@@ -379,6 +384,42 @@ extension AIChatView {
             )
             .contentShape(RoundedRectangle(cornerRadius: WeChatComposerStyle.fieldCorner))
             .onTapGesture { inputFocused = true }
+            .simultaneousGesture(holdToTalkGesture)
+            .overlay {
+                if weChatHold.isHolding {
+                    WeChatHoldHint(isCancelled: weChatHold.isCancelled)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+
+    /// [T-composer-hold-to-talk-field] Long-press the field itself to talk.
+    /// There is no separate voice entry any more; this is the only way in.
+    ///
+    /// Only armed while the field is EMPTY: with a draft in it, a long press
+    /// belongs to the text view (selection, magnifier), which is what users
+    /// expect from a text field. `simultaneousGesture` keeps the system's own
+    /// recognisers alive, so nothing is stolen even if this fires.
+    private var holdToTalkGesture: some Gesture {
+        LongPressGesture(minimumDuration: WeChatComposerStyle.holdThreshold)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                guard vm.inputText.isEmpty, vm.editingMessageIndex == nil else { return }
+                guard case .second(true, let drag) = value else { return }
+                let shouldCancel = (drag?.translation.height ?? 0) < -WeChatComposerStyle.cancelOffset
+                if !weChatHold.isHolding {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeOut(duration: 0.15)) { weChatHold.isHolding = true }
+                    beginWeChatHold()
+                } else if shouldCancel != weChatHold.isCancelled {
+                    withAnimation(.easeOut(duration: 0.12)) { weChatHold.isCancelled = shouldCancel }
+                    UIImpactFeedbackGenerator(style: shouldCancel ? .medium : .light).impactOccurred()
+                }
+            }
+            .onEnded { _ in
+                guard weChatHold.isHolding else { return }
+                endWeChatHold(cancelled: weChatHold.isCancelled)
+            }
     }
 
     /// "+" — the attachment menu, drawn as WeChat's line-art circle.
@@ -397,18 +438,6 @@ extension AIChatView {
         .accessibilityLabel(Text("Add attachment", comment: "VoiceOver label for the attachment button"))
     }
 
-    private func toggleWeChatVoiceMode() {
-        if voiceInputActive {
-            // Keep the dictated text: it already lives in the composer.
-            voiceVM.reset(clearTranscript: false)
-            withAnimation(.easeInOut(duration: 0.15)) { voiceInputActive = false }
-        } else {
-            vm.voiceUsedInComposition = true
-            inputFocused = false
-            withAnimation(.easeInOut(duration: 0.15)) { voiceInputActive = true }
-        }
-    }
-
     /// Press crossed the threshold: snapshot the draft and start capture.
     private func beginWeChatHold() {
         vm.voiceUsedInComposition = true
@@ -423,6 +452,10 @@ extension AIChatView {
     /// edited and sent, which is WeChat's "转文字" outcome.
     private func endWeChatHold(cancelled: Bool) {
         voiceVM.endHoldToTalk(cancelled: cancelled)
+        withAnimation(.easeOut(duration: 0.15)) {
+            weChatHold.isHolding = false
+            weChatHold.isCancelled = false
+        }
         if cancelled {
             vm.inputText = weChatHoldBaseText
             VoiceLog.log("[WeChatComposer] hold cancelled — draft restored")
