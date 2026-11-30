@@ -1,17 +1,24 @@
-// Tests for [T-composer-placeholder-overflow] — the chat composer's placeholder
-// is ONE line: shrunk to fit when it is slightly too wide, ellipsised when it
-// is still too wide at the floor. It used to wrap (the historical name of this
-// file), and the second line hung below the one-line-tall text view: it used
-// to land in the gap above the button row, but the single-row composer has no
-// gap, so it painted outside the bar and under the keyboard.
+// Tests for [T-composer-placeholder-wechat] + [T-composer-placeholder-overflow].
+//
+// The composer's empty state is WeChat's: ONE short fixed line that talks
+// about the field itself ("Hold to talk" / 可按住 转文字), no soul name, no
+// feature rotation. That is the only shape that fits a one-line composer on
+// every width and locale.
+//
+// The historical name of this file is "wrap" because the placeholder used to
+// be allowed to wrap; that put a second line below the one-line-tall text
+// view, which lands outside the bar and under the keyboard now that the
+// composer is a single row. The label is single-line + shrink-to-fit +
+// ellipsis today, so even a long string cannot escape the field.
 //
 // Run with an iOS SDK (UIKit is required to measure real Auto Layout):
 //   SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 //   swiftc -sdk "$SDK" -target arm64-apple-ios17.0-simulator \
 //     ComposerPlaceholderWrapTests.swift -o /tmp/t && /tmp/t
 //
-// Section [1] re-reads the shipping source, so a later "fix" cannot quietly
-// drop one of the four properties the single-line contract needs.
+// Section [4] re-reads the shipping source and [5] the string catalog, so a
+// later edit cannot quietly put a sentence back in the field or ship the
+// placeholder untranslated.
 
 import UIKit
 import Foundation
@@ -71,26 +78,27 @@ func wrappedLabel(text: String, tvWidth: CGFloat) -> UILabel {
     return label
 }
 
-// The real strings from AIChatView's placeholderRotation, longest first.
-let hints = [
+// The shipping hint, plus the longest strings the field could ever be asked
+// to show (the retired tip rotation, and a translation that runs long) — the
+// point is that nothing escapes the field, whatever the copy.
+let shippedHint = "Hold to talk"
+let stressStrings = [
     "Long-press anywhere in a reply to select and copy it all",
-    "Minis can make the Return key send or insert a newline",
-    "Try @ to mention files for Minis to read",
-    "Try dragging text into the chat to send it",
-    "Type / for SKILLs and quick commands",
+    "Удерживайте, чтобы говорить",
+    "Pindutin nang matagal para magsalita",
+    "Message Minis (@ to mention files)",
 ]
-let defaultHint = "Message Minis (@ to mention files)"
 
-// Phone-class and narrow composer widths. 283pt is the field width the
-// 2026-11-30 screenshot showed the default hint failing to fit at 16.5pt.
+// Phone-class and narrow composer widths. 283pt is the field width in the
+// 2026-11-30 screenshot, where the old copy failed to fit at 16.5pt.
 let widths: [CGFloat] = [200, 240, 283, 320, 390]
 let lineHeight = inputFont.lineHeight
 
 print("\n[1] The placeholder never grows a second line")
 for w in widths {
-    for text in hints + [defaultHint] {
+    for text in [shippedHint] + stressStrings {
         let f = shippingLabel(text: text, tvWidth: w).frame
-        check("w=\(Int(w)): \"\(text.prefix(24))…\" one line (h=\(String(format: "%.1f", f.height)))",
+        check("w=\(Int(w)): \"\(text.prefix(24))…\" one line",
               f.height <= lineHeight + 0.5)
         check("w=\(Int(w)): \"\(text.prefix(24))…\" inside the field (w=\(Int(f.width)))",
               f.width <= w + 0.5)
@@ -98,32 +106,26 @@ for w in widths {
 }
 
 print("\n[2] The regression is real — wrapping DID hang a line below the field")
-let wrapped = wrappedLabel(text: hints[0], tvWidth: 240)
+let wrapped = wrappedLabel(text: stressStrings[0], tvWidth: 240)
 check("wrapped setup is >1 line tall (h=\(String(format: "%.1f", wrapped.frame.height)))",
       wrapped.frame.height > lineHeight + 0.5)
 
-print("\n[3] The floor is wide enough for the DEFAULT hint on a phone")
-// If this ever fails the string got longer: the label truncates instead, which
-// is acceptable, so report it rather than fail the suite.
-let probe = UILabel()
-probe.font = inputFont
-let needed = (defaultHint as NSString).size(withAttributes: [.font: inputFont]).width
-let scale = 283 / needed
-print("  ℹ️  \"\(defaultHint)\" needs \(Int(needed))pt at 16.5pt → scale \(String(format: "%.2f", scale)) at 283pt")
-if scale < 0.75 {
-    print("  ⚠️  below the 0.75 floor — it will be ellipsised, not shrunk")
-} else {
-    check("default hint fits at the floor", true)
+print("\n[3] The shipping hint fits at full size, no shrinking needed")
+let needed = (shippedHint as NSString).size(withAttributes: [.font: inputFont]).width
+print("  ℹ️  \"\(shippedHint)\" measures \(Int(needed))pt")
+for w in widths {
+    check("fits at 16.5pt in \(Int(w))pt", needed <= w)
 }
 
-print("\n[4] Shipping source keeps the whole contract")
+print("\n[4] Shipping source keeps the contract")
 func source(_ rel: String) -> String {
     let here = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     return (try? String(contentsOf: here.appendingPathComponent(rel), encoding: .utf8)) ?? ""
 }
 let src = source("Views/Chat/ChatInputBar.swift")
-if src.isEmpty {
+let composer = source("Views/Chat/AIChatView/AIChatView+ComposerControls.swift")
+if src.isEmpty || composer.isEmpty {
     // Run under `simctl spawn`, the source tree is outside the simulator's
     // sandbox and #filePath cannot be read. Skip rather than report a failure
     // the code does not have — a false red here would be worse than no check.
@@ -136,6 +138,46 @@ if src.isEmpty {
     check("shrink floor is declared", src.contains("placeholderLabel.minimumScaleFactor = 0.75"))
     check("placeholder width is bound to the text view",
           src.contains("placeholderLabel.widthAnchor.constraint(equalTo: tv.widthAnchor)"))
+    check("composer shows the WeChat hint",
+          composer.contains("placeholder: AppLocalized(\"Hold to talk\")"))
+    check("composer does not rotate feature tips",
+          composer.contains("placeholderRotation: []"))
+}
+
+print("\n[5] The catalog translates the hint everywhere it translates anything")
+let catalogPath = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("Localizable.xcstrings")
+if let data = try? Data(contentsOf: catalogPath),
+   let object = try? JSONSerialization.jsonObject(with: data),
+   let root = object as? [String: Any],
+   let strings = root["strings"] as? [String: Any] {
+    // Every locale used anywhere in the catalog — not a hand-maintained list,
+    // so adding a language fails here rather than shipping an English hint.
+    var allLocales = Set<String>()
+    for (_, entry) in strings {
+        guard let e = entry as? [String: Any],
+              let l = e["localizations"] as? [String: Any] else { continue }
+        allLocales.formUnion(l.keys)
+    }
+    if let hint = strings["Hold to talk"] as? [String: Any],
+       let localizations = hint["localizations"] as? [String: Any] {
+        let translated = Set(localizations.keys.filter { key in
+            guard let unit = (localizations[key] as? [String: Any])?["stringUnit"] as? [String: Any],
+                  let value = unit["value"] as? String else { return false }
+            return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        })
+        let missing = allLocales.subtracting(translated).sorted()
+        check("all \(allLocales.count) locales translated (missing: \(missing.isEmpty ? "none" : missing.joined(separator: ", ")))",
+              missing.isEmpty)
+        check("zh-Hans is WeChat's wording",
+              ((localizations["zh-Hans"] as? [String: Any])?["stringUnit"] as? [String: Any])?["value"] as? String
+                == "可按住 转文字")
+    } else {
+        check("catalog has the \"Hold to talk\" entry", false)
+    }
+} else {
+    print("  ⏭  catalog not readable from this sandbox")
 }
 
 print("\n\(failures == 0 ? "✅ ALL PASSED" : "❌ \(failures) FAILURE(S)")")
