@@ -203,6 +203,30 @@ struct WeChatHoldToTalkBar: View {
     }
 }
 
+// MARK: - Hold hint (field long-press)
+
+/// Shown over the text field while a long-press hold is recording. The field
+/// itself stays in place so the gesture that started the capture is not
+/// cancelled by a view swap.
+struct WeChatHoldHint: View {
+    let isCancelled: Bool
+
+    var body: some View {
+        Text(isCancelled
+             ? LocalizedStringKey("松开 取消")
+             : LocalizedStringKey("松开 转文字"))
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(isCancelled ? WeChatComposerStyle.cancelRed : Color.primary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: WeChatComposerStyle.fieldCorner)
+                    .fill(isCancelled
+                          ? WeChatComposerStyle.cancelRed.opacity(0.12)
+                          : Color(uiColor: .systemGray5))
+            )
+    }
+}
+
 // MARK: - Send capsule
 
 /// WeChat's green 发送 button, shown in place of "+" once there is text.
