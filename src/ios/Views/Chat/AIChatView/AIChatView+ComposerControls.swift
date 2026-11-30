@@ -545,31 +545,26 @@ extension AIChatView {
             hasSelection: $inputHasSelection,
             isScrollable: $inputIsScrollable,
             isAtScrollBottom: $inputAtScrollBottom,
-            // `String(localized:)` with an interpolation extracts the
-            // `%@` form ("Message %@ (@ to mention files)") as the lookup
-            // key in Localizable.xcstrings, so translators get one
-            // parameterized entry per locale instead of one per soul name.
-            placeholder: AppLocalized("Message \(soulName) (@ to mention files)"),
-            // [T-ios-composer-placeholder-rotation] Feature hints cycled
-            // while the composer sits empty. Same parameterized-`%@` rule as
-            // the default above: the soul name is interpolated INTO the
-            // localized key, never concatenated onto it, so each hint stays
-            // one translatable entry rather than one per soul name.
-            placeholderRotation: [
-                AppLocalized("Try @ to mention files for \(soulName) to read"),
-                AppLocalized("Type / for SKILLs and quick commands"),
-                AppLocalized("Try dragging text into the chat to send it"),
-                AppLocalized("Long-press anywhere in a reply to select and copy it all"),
-                // Unlike the hints above, this one points at a Setting rather
-                // than an in-composer gesture, and so takes no soul name — the
-                // Return Key preference (Settings -> Appearance) is global.
-                AppLocalized("Minis can make the Return key send or insert a newline"),
-            ],
-            // [T-ios-composer-placeholder-rotation] Rotate on the very first
-            // focus too, but only when there is already a conversation to
-            // apply the hints to. In an empty session the default ("Message
-            // <soul>…") is the one line that tells a new user what the field
-            // is for, so it stays put until they have actually sent something.
+            // [T-composer-placeholder-wechat] WeChat's empty field says one
+            // fixed, short thing about the FIELD itself — 「可按住 转文字」,
+            // six characters — and never a name, a feature explainer, or a
+            // rotation. Copied here, because it is the only shape that fits a
+            // one-line composer on every width and locale: no wrapping, no
+            // shrinking, no ellipsis, nothing to hang below the field.
+            //
+            // The soul name and the @ / SKILLs tips are no longer advertised
+            // in the box. That is the price of the WeChat shape; they belong
+            // in first-run guidance, not in the input field.
+            placeholder: AppLocalized("Hold to talk"),
+            // WeChat does not rotate its hint. Rotation is what put full
+            // sentences into a six-character slot in the first place, so the
+            // pool below the default is empty. The context-usage line still
+            // rides the same mechanism (it is data, not a tip). To bring the
+            // tips back, add them here — the label now truncates instead of
+            // escaping the field.
+            placeholderRotation: [],
+            // Moot with an empty rotation pool; kept because the legacy
+            // composer reads it and removing it would fork the initializer.
             placeholderRotatesOnFirstFocus: !vm.messages.isEmpty,
             // [T-ios-context-usage-hint] One request per finished turn; the
             // Coordinator debounces and shows it for a few seconds.
