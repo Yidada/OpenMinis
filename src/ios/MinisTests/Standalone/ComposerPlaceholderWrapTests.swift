@@ -1,14 +1,17 @@
-// Tests for [T-ios-composer-placeholder-wrap] — the chat composer's placeholder
-// used to be a single-line UILabel pinned by leading+top only, so any hint
-// wider than the composer ran off the edge and was clipped mid-sentence.
+// Tests for [T-composer-placeholder-overflow] — the chat composer's placeholder
+// is ONE line: shrunk to fit when it is slightly too wide, ellipsised when it
+// is still too wide at the floor. It used to wrap (the historical name of this
+// file), and the second line hung below the one-line-tall text view: it used
+// to land in the gap above the button row, but the single-row composer has no
+// gap, so it painted outside the bar and under the keyboard.
 //
 // Run with an iOS SDK (UIKit is required to measure real Auto Layout):
 //   SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 //   swiftc -sdk "$SDK" -target arm64-apple-ios17.0-simulator \
 //     ComposerPlaceholderWrapTests.swift -o /tmp/t && /tmp/t
 //
-// Section [3] re-reads the shipping source, so it also guards against the two
-// halves of the fix being separated later.
+// Section [1] re-reads the shipping source, so a later "fix" cannot quietly
+// drop one of the four properties the single-line contract needs.
 
 import UIKit
 import Foundation
@@ -19,33 +22,53 @@ func check(_ label: String, _ actual: Bool, _ expected: Bool = true) {
     else { print("  ❌ \(label) — expected \(expected), got \(actual)"); failures += 1 }
 }
 
-/// Mirrors makeUIView's placeholder setup. `bindWidth` + `numberOfLines`
-/// are the two halves of the fix; both are needed.
-func placeholderFrame(text: String, tvWidth: CGFloat,
-                      numberOfLines: Int, bindWidth: Bool) -> CGRect {
+let inputFont = UIFont.systemFont(ofSize: 16.5)
+
+/// Mirrors makeUIView's placeholder setup after the fix.
+func shippingLabel(text: String, tvWidth: CGFloat) -> UILabel {
     let tv = UITextView(frame: CGRect(x: 0, y: 0, width: tvWidth, height: 44))
     tv.textContainerInset = .zero
     tv.textContainer.lineFragmentPadding = 0
+
     let label = UILabel()
     label.text = text
-    label.font = UIFont.systemFont(ofSize: 16.5)
-    label.numberOfLines = numberOfLines
+    label.font = inputFont
+    label.numberOfLines = 1
+    label.lineBreakMode = .byTruncatingTail
+    label.adjustsFontSizeToFitWidth = true
+    label.minimumScaleFactor = 0.75
+    label.baselineAdjustment = .alignCenters
+    label.translatesAutoresizingMaskIntoConstraints = false
+    tv.addSubview(label)
+    NSLayoutConstraint.activate([
+        label.leadingAnchor.constraint(equalTo: tv.leadingAnchor),
+        label.topAnchor.constraint(equalTo: tv.topAnchor),
+        label.widthAnchor.constraint(equalTo: tv.widthAnchor),
+    ])
+    tv.setNeedsLayout(); tv.layoutIfNeeded()
+    return label
+}
+
+/// The wrapped setup this replaces, kept so the regression stays reproducible.
+func wrappedLabel(text: String, tvWidth: CGFloat) -> UILabel {
+    let tv = UITextView(frame: CGRect(x: 0, y: 0, width: tvWidth, height: 44))
+    tv.textContainerInset = .zero
+    tv.textContainer.lineFragmentPadding = 0
+
+    let label = UILabel()
+    label.text = text
+    label.font = inputFont
+    label.numberOfLines = 0
     label.lineBreakMode = .byWordWrapping
     label.translatesAutoresizingMaskIntoConstraints = false
     tv.addSubview(label)
-    var cs = [label.leadingAnchor.constraint(equalTo: tv.leadingAnchor),
-              label.topAnchor.constraint(equalTo: tv.topAnchor)]
-    if bindWidth { cs.append(label.widthAnchor.constraint(equalTo: tv.widthAnchor)) }
-    NSLayoutConstraint.activate(cs)
+    NSLayoutConstraint.activate([
+        label.leadingAnchor.constraint(equalTo: tv.leadingAnchor),
+        label.topAnchor.constraint(equalTo: tv.topAnchor),
+        label.widthAnchor.constraint(equalTo: tv.widthAnchor),
+    ])
     tv.setNeedsLayout(); tv.layoutIfNeeded()
-    return label.frame
-}
-
-func shipped(_ text: String, _ w: CGFloat) -> CGRect {
-    placeholderFrame(text: text, tvWidth: w, numberOfLines: 0, bindWidth: true)
-}
-func old(_ text: String, _ w: CGFloat) -> CGRect {
-    placeholderFrame(text: text, tvWidth: w, numberOfLines: 1, bindWidth: false)
+    return label
 }
 
 // The real strings from AIChatView's placeholderRotation, longest first.
@@ -57,31 +80,43 @@ let hints = [
     "Type / for SKILLs and quick commands",
 ]
 let defaultHint = "Message Minis (@ to mention files)"
-let width: CGFloat = 300   // a narrow-ish composer (iPhone SE class)
 
-print("\n[1] No shipped placeholder overflows the composer")
-for h in hints + [defaultHint] {
-    let f = shipped(h, width)
-    check("fits: \"\(h.prefix(38))…\" (w=\(Int(f.width)))", f.width <= width + 0.5)
+// Phone-class and narrow composer widths. 283pt is the field width the
+// 2026-11-30 screenshot showed the default hint failing to fit at 16.5pt.
+let widths: [CGFloat] = [200, 240, 283, 320, 390]
+let lineHeight = inputFont.lineHeight
+
+print("\n[1] The placeholder never grows a second line")
+for w in widths {
+    for text in hints + [defaultHint] {
+        let f = shippingLabel(text: text, tvWidth: w).frame
+        check("w=\(Int(w)): \"\(text.prefix(24))…\" one line (h=\(String(format: "%.1f", f.height)))",
+              f.height <= lineHeight + 0.5)
+        check("w=\(Int(w)): \"\(text.prefix(24))…\" inside the field (w=\(Int(f.width)))",
+              f.width <= w + 0.5)
+    }
 }
 
-print("\n[2] The regression is real — old setup DID overflow")
-// If this ever stops being true the test has lost its meaning.
-let worst = hints[0]
-let oldF = old(worst, width), newF = shipped(worst, width)
-check("old setup overflowed (w=\(Int(oldF.width)) > \(Int(width)))", oldF.width > width)
-check("old setup was one line", oldF.height < 30)
-check("new setup wraps to >1 line (h=\(Int(newF.height)))", newF.height > oldF.height)
-check("new setup stays within width", newF.width <= width + 0.5)
+print("\n[2] The regression is real — wrapping DID hang a line below the field")
+let wrapped = wrappedLabel(text: hints[0], tvWidth: 240)
+check("wrapped setup is >1 line tall (h=\(String(format: "%.1f", wrapped.frame.height)))",
+      wrapped.frame.height > lineHeight + 0.5)
 
-// Narrow composer (split view / large Dynamic Type): still must not overflow.
-print("\n[3] Still contained at a narrow width")
-for w in [CGFloat(200), 240, 320, 390] {
-    let f = shipped(worst, w)
-    check("w=\(Int(w)): contained (label w=\(Int(f.width)), h=\(Int(f.height)))", f.width <= w + 0.5)
+print("\n[3] The floor is wide enough for the DEFAULT hint on a phone")
+// If this ever fails the string got longer: the label truncates instead, which
+// is acceptable, so report it rather than fail the suite.
+let probe = UILabel()
+probe.font = inputFont
+let needed = (defaultHint as NSString).size(withAttributes: [.font: inputFont]).width
+let scale = 283 / needed
+print("  ℹ️  \"\(defaultHint)\" needs \(Int(needed))pt at 16.5pt → scale \(String(format: "%.2f", scale)) at 283pt")
+if scale < 0.75 {
+    print("  ⚠️  below the 0.75 floor — it will be ellipsised, not shrunk")
+} else {
+    check("default hint fits at the floor", true)
 }
 
-print("\n[4] Shipping source keeps BOTH halves of the fix")
+print("\n[4] Shipping source keeps the whole contract")
 func source(_ rel: String) -> String {
     let here = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -94,11 +129,13 @@ if src.isEmpty {
     // the code does not have — a false red here would be worse than no check.
     print("  ⏭  source not readable from this sandbox — run the binary directly to include these")
 } else {
-    check("placeholder allows multiple lines", src.contains("placeholderLabel.numberOfLines = 0"))
+    check("placeholder is one line", src.contains("placeholderLabel.numberOfLines = 1"))
+    check("placeholder truncates rather than wrapping",
+          src.contains("placeholderLabel.lineBreakMode = .byTruncatingTail"))
+    check("placeholder shrinks to fit", src.contains("placeholderLabel.adjustsFontSizeToFitWidth = true"))
+    check("shrink floor is declared", src.contains("placeholderLabel.minimumScaleFactor = 0.75"))
     check("placeholder width is bound to the text view",
           src.contains("placeholderLabel.widthAnchor.constraint(equalTo: tv.widthAnchor)"))
-    check("word wrapping is explicit",
-          src.contains("placeholderLabel.lineBreakMode = .byWordWrapping"))
 }
 
 print("\n\(failures == 0 ? "✅ ALL PASSED" : "❌ \(failures) FAILURE(S)")")

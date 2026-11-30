@@ -1029,16 +1029,15 @@ struct QueuedAttachmentPreview: View {
 class PastableUITextView: UITextView, UIDropInteractionDelegate {
     /// [T-composer-placeholder-clip-ios16] Clip only while scrolling.
     ///
-    /// The empty composer is one line + `minHeightExtra` tall, and a placeholder
-    /// that wraps (e.g. the context-usage hint) hangs its second line below the
-    /// text view into the gap above the button row - the user's choice over
-    /// growing the box a full line ([T-composer-placeholder-room]). That only
-    /// shows where the text view does not clip: on iOS 27 a non-scrolling
-    /// UITextView reports clipsToBounds == false (measured on an iPhone 11), but
-    /// on iOS 16.6 it keeps UIScrollView's default `true` and the second line
-    /// was cut off (user screenshot). While scrolling is off the view is sized to its content, so there is
-    /// nothing of the TYPED text to clip; once it scrolls (past maxHeight) it
+    /// Nothing of the TYPED text may be clipped while this is off: the view is
+    /// sized to its content then, so there is nothing to clip, and a stray clip
+    /// only shaves carets and descenders. Once it scrolls (past `maxHeight`) it
     /// must clip, or the scrolled-away lines would draw over the chat.
+    ///
+    /// [T-composer-placeholder-overflow] The placeholder used to wrap and hang
+    /// its second line outside the view — the iOS 16 / iOS 27 `clipsToBounds`
+    /// difference this override was first written for. That is gone: the
+    /// placeholder is one shrunk line now, so nothing of it can escape.
     override var isScrollEnabled: Bool {
         didSet { clipsToBounds = isScrollEnabled }
     }
@@ -1753,26 +1752,38 @@ struct PastableTextView: UIViewRepresentable {
         // xcstrings entry so translators can adapt word-order per locale
         // (e.g. zh moves the verb and uses fullwidth brackets).
         //
-        // [T-ios-composer-placeholder-wrap] It WRAPS. It used to be pinned by
-        // leading+top only, with UILabel's default `numberOfLines = 1`: with no
-        // trailing constraint the label laid out at its intrinsic width and ran
-        // straight off the edge of the text view, so any hint longer than the
-        // composer was clipped mid-sentence. That was survivable for the short
-        // default, but the rotating feature hints
-        // ([T-ios-composer-placeholder-rotation]) are full sentences — e.g.
-        // "Long-press anywhere in a reply to select and copy it all" — and are
-        // longer still in several locales, so most of them were unreadable.
+        // Layout history, because three attempts are tangled here:
+        //  1. Pinned by leading+top only, `numberOfLines = 1`: the label laid
+        //     out at its intrinsic width and ran off the trailing edge.
+        //  2. [T-ios-composer-placeholder-wrap] Wrap + full-width constraint.
+        //     That fixed the horizontal clip, but the composer is one line
+        //     tall and never grows for a hint: the second line hangs BELOW the
+        //     text view. It used to land in the gap between the field and the
+        //     button row; the single-row composer has no gap, so the overflow
+        //     now paints outside the bar and dies under the keyboard (device
+        //     screenshot 2026-11-30 — "mention files)" half visible on the
+        //     keyboard's top edge).
+        //  3. [T-composer-placeholder-overflow] ONE line, shrunk to fit, then
+        //     ellipsised. Same rule the context-usage line already follows
+        //     ([T-composer-hint-fit]: "a wrapped second line reads as
+        //     clutter"), and it needs no change to the composer's height — the
+        //     user explicitly chose that over growing the box
+        //     ([T-composer-placeholder-room]).
         //
-        // Fixing it needs BOTH halves: `numberOfLines = 0` alone still measures
-        // against an unbounded width (one line, clipped), and a trailing
-        // constraint alone still truncates at one line.
+        // `adjustsFontSizeToFitWidth` needs `numberOfLines == 1`; the floor
+        // matches Coordinator.hintMinimumScale so both placeholder paths give
+        // up at the same size. Hints still too wide at the floor are truncated
+        // with "…" instead of escaping the field.
         let placeholderLabel = UILabel()
         placeholderLabel.text = placeholder
         placeholderLabel.font = UIFont.systemFont(ofSize: FontSettings.shared.scaledChatInput(16.5))
         placeholderLabel.textColor = .placeholderText
         placeholderLabel.tag = 999
-        placeholderLabel.numberOfLines = 0
-        placeholderLabel.lineBreakMode = .byWordWrapping
+        placeholderLabel.numberOfLines = 1
+        placeholderLabel.lineBreakMode = .byTruncatingTail
+        placeholderLabel.adjustsFontSizeToFitWidth = true
+        placeholderLabel.minimumScaleFactor = 0.75
+        placeholderLabel.baselineAdjustment = .alignCenters
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
         tv.addSubview(placeholderLabel)
         // Width is bound to the text view's own width rather than to a trailing
@@ -2498,8 +2509,10 @@ struct PastableTextView: UIViewRepresentable {
         /// in 344pt on a 402pt-wide phone), and a wrapped second line reads as
         /// clutter. Only this line shrinks; the ordinary placeholder and the
         /// rotating tips keep the input font. Floor: `hintMinimumScale` of the
-        /// input font — a line still too wide there wraps at the floor size
-        /// rather than shrinking into illegibility or being truncated.
+        /// input font — and one still too wide there is ellipsised rather than
+        /// shrunk into illegibility. (Before [T-composer-placeholder-overflow]
+        /// the label wrapped at the floor; on a single-row composer that hung
+        /// the rest of the line below the field.)
         private func fittedHint(_ hint: ContextUsageHint, in textView: UITextView,
                                 fallbackFont: UIFont) -> NSAttributedString {
             // The text view's font IS the input font (updateUIView keeps it in
